@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Local LLM Code Judge</title>
+  <style>
+    :root { --bg: #0f172a; --panel: #1e293b; --border: #334155; --text: #f8fafc; --muted: #94a3b8; --accent: #38bdf8; --ok: #22c55e; --err: #ef4444; }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); display: flex; flex-direction: column; height: 100vh; }
+    header { padding: 12px 20px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 16px; background: var(--panel); }
+    header h1 { margin: 0; font-size: 1.1rem; }
+    select, button { background: #0f172a; color: var(--text); border: 1px solid var(--border); padding: 6px 12px; border-radius: 6px; font-size: 0.9rem; cursor: pointer; }
+    button.primary { background: var(--accent); color: #0f172a; font-weight: 600; border: none; }
+    button.primary:disabled { opacity: 0.5; cursor: not-allowed; }
+    main { display: grid; grid-template-columns: 1fr 1.2fr; gap: 16px; padding: 16px; flex: 1; overflow: hidden; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px; display: flex; flex-direction: column; overflow-y: auto; }
+    textarea { width: 100%; flex: 1; background: #0b1120; color: #e2e8f0; border: 1px solid var(--border); border-radius: 6px; padding: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9rem; resize: none; margin-top: 10px; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.75rem; background: #334155; }
+    .grid-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
+    .metric { background: #0f172a; border: 1px solid var(--border); border-radius: 6px; padding: 10px; text-align: center; }
+    .metric .val { font-size: 1.2rem; font-weight: 700; color: var(--accent); }
+    .metric .lbl { font-size: 0.75rem; color: var(--muted); }
+    pre { background: #0b1120; padding: 10px; border-radius: 6px; overflow-x: auto; font-size: 0.85rem; }
+    .pass { color: var(--ok); }
+    .fail { color: var(--err); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Local LLM Code Judge</h1>
+    <select id="problemSelect"></select>
+    <select id="langSelect">
+      <option value="python">Python</option>
+      <option value="cpp">C++</option>
+      <option value="java">Java</option>
+    </select>
+    <button id="submitBtn" class="primary">Run &amp; Judge</button>
+  </header>
+
+  <main>
+    <section class="card" id="problemPane">
+      <h2 id="probTitle">Loading...</h2>
+      <div><span class="badge" id="probDiff"></span></div>
+      <p id="probDesc" style="white-space: pre-wrap;"></p>
+      <h4>Constraints</h4>
+      <p id="probConstraints" style="color: var(--muted); font-size: 0.9rem;"></p>
+      <h4>Expected Complexity</h4>
+      <p style="font-size: 0.9rem;">Time: <code id="probTime"></code> | Space: <code id="probSpace"></code></p>
+      <div id="resultsPane" style="margin-top: 16px; display: none;">
+        <h3>Analysis</h3>
+        <div class="grid-metrics" id="metricsGrid"></div>
+        <p id="llmSummary" style="margin-top: 12px; font-size: 0.9rem;"></p>
+        <pre id="sandboxDetails"></pre>
+      </div>
+    </section>
+
+    <section class="card">
+      <label for="codeBox" style="font-size: 0.9rem; color: var(--muted);">Solution Code (reads from stdin, prints to stdout)</label>
+      <textarea id="codeBox" spellcheck="false" placeholder="Write your solution here..."></textarea>
+    </section>
+  </main>
+
+  <script>
+    const problemSelect = document.getElementById("problemSelect");
+    const langSelect = document.getElementById("langSelect");
+    const submitBtn = document.getElementById("submitBtn");
+    const codeBox = document.getElementById("codeBox");
+
+    async function loadProblems() {
+      const res = await fetch("/api/problems");
+      const list = await res.json();
+      problemSelect.innerHTML = list.map(p => `<option value="${p.id}">${p.id}. ${p.title} (${p.difficulty})</option>`).join("");
+      if (list.length) loadProblem(list[0].id);
+    }
+
+    async function loadProblem(id) {
+      const res = await fetch(`/api/problems/${id}`);
+      const p = await res.json();
+      document.getElementById("probTitle").textContent = p.title;
+      document.getElementById("probDiff").textContent = p.difficulty;
+      document.getElementById("probDesc").textContent = p.description;
+      document.getElementById("probConstraints").textContent = p.constraints;
+      document.getElementById("probTime").textContent = p.expected_time_complexity;
+      document.getElementById("probSpace").textContent = p.expected_space_complexity;
+      document.getElementById("resultsPane").style.display = "none";
+    }
+
+    problemSelect.addEventListener("change", () => loadProblem(problemSelect.value));
+
+    submitBtn.addEventListener("click", async () => {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Judging...";
+      try {
+        const res = await fetch("/api/submit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            problem_id: Number(problemSelect.value),
+            language: langSelect.value,
+            code: codeBox.value
+          })
+        });
+        const data = await res.json();
+        const sb = data.sandbox;
+        const llm = data.llm_analysis;
+
+        document.getElementById("resultsPane").style.display = "block";
+        document.getElementById("metricsGrid").innerHTML = `
+          <div class="metric"><div class="val">${sb.passed}/${sb.total}</div><div class="lbl">Tests Passed</div></div>
+          <div class="metric"><div class="val">${llm.overall_score ?? "-"}</div><div class="lbl">Overall Score</div></div>
+          <div class="metric"><div class="val">${llm.estimated_time_complexity ?? "-"}</div><div class="lbl">Est. Time</div></div>
+        `;
+        document.getElementById("llmSummary").textContent = llm.summary || llm.error || "";
+        document.getElementById("sandboxDetails").textContent = JSON.stringify(sb, null, 2);
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Run & Judge";
+      }
+    });
+
+    loadProblems();
+  </script>
+</body>
+</html>
